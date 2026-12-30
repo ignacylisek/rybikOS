@@ -819,15 +819,17 @@ static void draw_bars(int x, int y, int sig_dbm)
 static void net_draw(int cx, int cy, int cw, int ch, int focused)
 {
     int tbh = BTNH + 4 * S;
-    fill(cx, cy, cw, tbh, C_BODY);
-    int bw = 11 * CW, step = bw + 4 * S, bx = cx + 4 * S, by = cy + 2 * S;
+    toolbar_bg(cx, cy, cw, tbh);
+    int bx = cx + 4 * S, by = cy + 2 * S;
     int have = nwnets > 0 && wsel < nwnets;
     int is_cur = have && wnets[wsel].cur;
-    abutton(bx, by, bw, "Scan", NS_SCAN, wifi_if[0] != 0);
-    abutton(bx + step, by, bw, "Connect", NS_CONNECT, have && !is_cur);
-    abutton(bx + 2 * step, by, bw, "Disconnect", NS_DISCONNECT, wifi_if[0] && wpa_ssid[0]);
-    abutton(bx + 3 * step, by, bw, "Forget", NS_FORGET, have && wnets[wsel].saved);
-    abutton(bx + 4 * step, by, bw, wview ? "Networks" : "Log", NS_LOG, 1);
+    tb_begin(bx, by);
+    tb_icon(IC_SCAN, "Search for Wi-Fi networks", NS_SCAN, wifi_if[0] != 0, 0);
+    tb_icon(IC_PLUG, "Connect to the selected network", NS_CONNECT, have && !is_cur, 0);
+    tb_icon(IC_UNPLUG, "Disconnect from this network", NS_DISCONNECT, wifi_if[0] && wpa_ssid[0], 0);
+    tb_icon(IC_TRASH, "Forget the selected network (remove its saved password)", NS_FORGET, have && wnets[wsel].saved, 0);
+    tb_sep();
+    tb_icon(wview ? IC_WIFI : IC_LOG, wview ? "Show the list of networks" : "Show what the network program is doing (log)", NS_LOG, 1, !wview);
 
     int y = cy + tbh;
     int statush = (CH + S) * (imax(1, nnst) + 1) + 6 * S;

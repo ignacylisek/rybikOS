@@ -595,42 +595,38 @@ static void paint_open_from_files(const char *path)
     open_window(APP_PAINT);
 }
 
-static void paint_button(int x, int y, int w, const char *label, int sub, int selected)
-{
-    uint32_t bg = selected ? C_BTN_HI : is_hover(x, y, w, BTNH) ? C_BTN_HOV : C_BTN;
-    fill(x, y, w, BTNH, bg);
-    int tw = (int)strlen(label) * CW;
-    text(x + (w - tw) / 2, y + (BTNH - CH) / 2, label, C_TEXT);
-    ahot(x, y, w, BTNH, sub);
-}
-
 static void paint_draw(int cx, int cy, int cw, int ch, int focused)
 {
     (void)focused;
     paint_ready();
     int rowbh = BTNH + 4 * S, palh = CH + 8 * S, stath = CH + 4 * S;
     fill(cx, cy, cw, ch, C_BODY);
-    int bw = 8 * CW, step = bw + 4 * S, bx = cx + 4 * S, y1 = cy + 2 * S, y2 = cy + rowbh + 2 * S;
+    int bx = cx + 4 * S, y1 = cy + 2 * S;
+    static const int tool_icon[NPT] = {IC_PENCIL, IC_LINE_TOOL, IC_RECT_TOOL, IC_OVAL_TOOL, IC_BUCKET, IC_ERASER};
+    static const char *const tool_tip[NPT] = {"Pen: draw freehand", "Line: drag from one point to another", "Rectangle: drag a corner to the opposite corner",
+                                             "Oval: drag across the shape", "Fill: click to fill an area with the color", "Eraser: rub out"};
+    tb_begin(bx, y1);
     for (int t = 0; t < NPT; t++)
-        paint_button(bx + t * step, y1, bw, ptool_names[t], PS_TOOL + t, ptool == t);
-    paint_button(bx + NPT * step, y1, bw, pfilled ? "Solid" : "Outline", PS_SOLID, 0);
-
-    pub_x = bx; pub_y = y2; pub_w = bw; pub_h = BTNH;
-    abutton(bx, y2, bw, "Undo", PS_UNDO, pundo_n > 0);
-    abutton(bx + step, y2, bw, "Clear", PS_CLEAR, 1);
-    abutton(bx + 2 * step, y2, bw, "Open", PS_OPEN, 1);
-    abutton(bx + 3 * step, y2, bw, "Save", PS_SAVE, 1);
-    int sx = bx + 4 * step + 8 * S;
-    abutton(sx, y2, BTNH, "-", PS_SMALLER, psize > psizes[0]);
+        tb_icon(tool_icon[t], tool_tip[t], PS_TOOL + t, 1, ptool == t);
+    tb_icon(pfilled ? IC_SOLID : IC_OUTLINE, pfilled ? "Rectangles and ovals are filled. Click for outlines only" : "Rectangles and ovals are outlines. Click to fill them", PS_SOLID, 1, 0);
+    tb_sep();
+    pub_x = tbx; pub_y = y1; pub_w = BTNH; pub_h = BTNH;
+    tb_icon(IC_UNDO, "Undo the last change", PS_UNDO, pundo_n > 0, 0);
+    tb_icon(IC_FILE_NEW, "Clear: start a new empty picture", PS_CLEAR, 1, 0);
+    tb_icon(IC_OPEN, "Open a picture", PS_OPEN, 1, 0);
+    tb_icon(IC_SAVE, "Save the picture", PS_SAVE, 1, 0);
+    tb_sep();
+    int sx = tbx, y2 = y1;
+    ibutton(sx, y2, IC_MINUS, "Thinner lines", PS_SMALLER, psize > psizes[0], 0);
     char sz[24];
     snprintf(sz, sizeof sz, "Size %d", psize);
     int sw = 8 * CW;
     fill(sx + BTNH + 2 * S, y2, sw, BTNH, C_TEXT_BG);
     text(sx + BTNH + 2 * S + (sw - (int)strlen(sz) * CW) / 2, y2 + (BTNH - CH) / 2, sz, C_TEXT);
-    abutton(sx + BTNH + sw + 4 * S, y2, BTNH, "+", PS_BIGGER, psize < psizes[NPSIZES - 1]);
+    ibutton(sx + BTNH + sw + 4 * S, y2, IC_PLUS, "Thicker lines", PS_BIGGER, psize < psizes[NPSIZES - 1], 0);
 
     /* palette */
-    int py0 = cy + 2 * rowbh + 2 * S, sq = palh - 4 * S;
+    int py0 = cy + rowbh + 2 * S, sq = palh - 4 * S;
     fill(bx, py0, sq * 2 + 2 * S, sq, pcol);   /* current color */
     outline(bx, py0, sq * 2 + 2 * S, sq, C_TEXT, S);
     int px0 = bx + sq * 2 + 10 * S;
@@ -643,7 +639,7 @@ static void paint_draw(int cx, int cy, int cw, int ch, int focused)
     }
 
     /* canvas */
-    int ty = cy + 2 * rowbh + palh + 2 * S;
+    int ty = cy + rowbh + palh + 2 * S;
     int avail_h = ch - (ty - cy) - stath - 2 * S;
     pcx = cx + 4 * S;
     pcy = ty;

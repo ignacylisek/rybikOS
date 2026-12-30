@@ -421,7 +421,7 @@ static void mw_draw(int cx, int cy, int cw, int ch, int focused)
 {
     (void)focused;
     int tbh = BTNH + 4 * S;
-    fill(cx, cy, cw, tbh, C_BODY);
+    toolbar_bg(cx, cy, cw, tbh);
     int bw = 8 * CW, bx = cx + 4 * S, step = bw + 4 * S;
     for (int i = 0; i < 3; i++) {
         int x = bx + i * step;
@@ -429,8 +429,9 @@ static void mw_draw(int cx, int cy, int cw, int ch, int focused)
         if (i == mw_level)
             fill(x, cy + 2 * S + BTNH - 2 * S, bw, 2 * S, C_GOOD);
     }
-    abutton(bx + 3 * step, cy + 2 * S, bw, "New", MS_NEW, 1);
-    abutton(bx + 4 * step, cy + 2 * S, bw + 2 * CW, mw_flagmode ? "Flag: ON" : "Flag: off", MS_FLAG, 1);
+    tb_begin(bx + 3 * step, cy + 2 * S);
+    tb_icon(IC_RELOAD, "Start a new game", MS_NEW, 1, 0);
+    tb_icon(IC_FLAG, mw_flagmode ? "Flag mode is ON: clicks place flags. Click to switch off" : "Flag mode: clicks place flags instead of opening squares", MS_FLAG, 1, mw_flagmode);
 
     int iy = cy + tbh;
     fill(cx, iy, cw, CH + 6 * S, C_BODY);

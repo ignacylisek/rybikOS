@@ -505,11 +505,12 @@ static void notes_draw(int cx, int cy, int cw, int ch, int focused)
 {
     struct editor *e = &note_ed;
     int tbh = BTNH + 4 * S;
-    fill(cx, cy, cw, tbh, C_BODY);
-    abutton(cx + 4 * S, cy + 2 * S, 9 * CW, "Save", NS_SAVE, 1);
+    toolbar_bg(cx, cy, cw, tbh);
+    tb_begin(cx + 4 * S, cy + 2 * S);
+    tb_icon(IC_SAVE, "Save (Ctrl+S)", NS_SAVE, 1, 0);
     char head[400];
     snprintf(head, sizeof head, "%.380s%s", base_name(e->path[0] ? e->path : "notes.txt"), e->ro ? "  (read-only)" : e->mod ? "  (unsaved changes)" : "");
-    text(cx + 4 * S + 10 * CW, cy + (tbh - CH) / 2, head, e->mod ? C_WARN : C_DIM);
+    text(tbx + 4 * S, cy + (tbh - CH) / 2, head, e->mod ? C_WARN : C_DIM);
 
     int ax = cx, ay = cy + tbh, aw = cw, ah = ch - tbh - (CH + 4 * S);
     ed_draw(e, ax, ay, aw, ah, focused);

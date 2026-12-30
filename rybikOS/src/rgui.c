@@ -43,7 +43,8 @@
 #include <linux/input.h>
 #include <linux/kd.h>
 
-#include "font8x16.h"
+#include "fontaa.h"
+#include "icons.h"
 
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"   /* app tables leave the optional hooks empty */
 
@@ -248,15 +249,37 @@ static int isqrt_i(int v)
     return r;
 }
 
+/* rounded rectangle with a vertical gradient and smooth (antialiased) corners */
 static void fill_round(int x, int y, int w, int h, int r, uint32_t top, uint32_t bot)
 {
+    if (r * 2 > h) r = h / 2;
+    if (r * 2 > w) r = w / 2;
     for (int i = 0; i < h; i++) {
-        int inset = 0;
-        if (i < r)
-            inset = r - isqrt_i(r * r - (r - i) * (r - i));
-        else if (i >= h - r)
-            inset = r - isqrt_i(r * r - (i - (h - r - 1)) * (i - (h - r - 1)));
-        fill(x + inset, y + i, w - 2 * inset, 1, lerp(top, bot, i, h > 1 ? h - 1 : 1));
+        uint32_t col = lerp(top, bot, i, h > 1 ? h - 1 : 1);
+        int dy = i < r ? r - 1 - i : i >= h - r ? i - (h - r) : -1;   /* rows from the corner centre row, -1 = straight */
+        if (dy < 0 || r == 0) {
+            fill(x, y + i, w, 1, col);
+            continue;
+        }
+        fill(x + r, y + i, w - 2 * r, 1, col);
+        for (int k = 0; k < r; k++) {
+            float ddx = (float)(r - 1 - k) + 0.5f, ddy = (float)dy + 0.5f;
+            float cov = (float)r + 0.5f - sqrtf(ddx * ddx + ddy * ddy);
+            if (cov <= 0) continue;
+            int px_l = x + k, px_r = x + w - 1 - k;
+            if (cov >= 1) {
+                fill(px_l, y + i, 1, 1, col);
+                fill(px_r, y + i, 1, 1, col);
+            } else {
+                int al = (int)(cov * 256);
+                for (int side = 0; side < 2; side++) {
+                    int px = side ? px_r : px_l;
+                    if (px < clx0 || px >= clx1 || y + i < cly0 || y + i >= cly1) continue;
+                    uint32_t *d = gx + (size_t)(y + i) * W + px;
+                    *d = mix(*d, col, al);
+                }
+            }
+        }
     }
 }
 
@@ -268,34 +291,80 @@ static void fill_circle(int cx, int cy, int r, uint32_t c)
     }
 }
 
-static int glyph_index(unsigned char ch) { return (ch >= 32 && ch <= 126) ? ch - 32 : 95; }
+/* glyph lookup: code point -> index in the font tables (the last glyph is the fallback box) */
+static int glyph_of(unsigned cp)
+{
+    if (cp >= 32 && cp <= 126)
+        return (int)cp - 32;
+    int lo = 0, hi = FAA_N - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (faa_cp[mid] == cp)
+            return mid;
+        if (faa_cp[mid] < cp) lo = mid + 1; else hi = mid - 1;
+    }
+    return FAA_N;
+}
 
-static void draw_char(int x, int y, unsigned char ch, uint32_t c, int sc)
+/* next character of a UTF-8 string (bytes that are not valid UTF-8 come out as the fallback box) */
+static unsigned utf8_next(const unsigned char **pp)
+{
+    const unsigned char *p = *pp;
+    unsigned c = *p++;
+    if (c < 0x80) { *pp = p; return c; }
+    int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    if (n == 0 || c >= 0xF8) { *pp = p; return 0xFFFFF; }
+    unsigned cp = c & (0x3F >> n);
+    for (int i = 0; i < n; i++) {
+        if ((*p & 0xC0) != 0x80) { *pp = p; return 0xFFFFF; }
+        cp = cp << 6 | (*p++ & 0x3F);
+    }
+    *pp = p;
+    return cp;
+}
+
+/* one glyph: alpha masks are blended with the text color (smooth edges) */
+static void draw_glyph(int x, int y, int gi, uint32_t c, int sc)
 {
     int cw = 8 * sc, chh = 16 * sc;
     if (x >= clx1 || y >= cly1 || x + cw <= clx0 || y + chh <= cly0)
         return;
-    const unsigned char *g = font8x16[glyph_index(ch)];
-    int inside = x >= clx0 && y >= cly0 && x + cw <= clx1 && y + chh <= cly1;
-    for (int r = 0; r < 16; r++) {
-        unsigned bits = g[r];
-        if (!bits)
-            continue;
-        if (inside) {
-            for (int sy = 0; sy < sc; sy++) {
-                uint32_t *p = gx + (size_t)(y + r * sc + sy) * W + x;
-                for (int col = 0; col < 8; col++)
-                    if (bits & (0x80u >> col))
-                        for (int sx = 0; sx < sc; sx++)
-                            p[col * sc + sx] = c;
+    int mk = sc == 1 ? 1 : sc == 2 ? 2 : sc == 4 ? 4 : sc == 3 ? 4 : sc > 4 ? 4 : 2;
+    const unsigned char *g;
+    if (mk == 4 && gi < FAA_ASCII) g = faa4[gi];
+    else if (mk == 4 && gi == FAA_N) g = faa4[FAA_ASCII];
+    else { if (mk == 4) mk = 2; g = mk == 1 ? faa1[gi] : faa2[gi]; }
+    int mw = 8 * mk, mh = 16 * mk;
+    int x0 = imax(x, clx0), x1 = imin(x + cw, clx1), y0 = imax(y, cly0), y1 = imin(y + chh, cly1);
+    for (int yy = y0; yy < y1; yy++) {
+        uint32_t *p = gx + (size_t)yy * W;
+        if (mk == sc) {
+            const unsigned char *row = g + (size_t)(yy - y) * mw;
+            for (int xx = x0; xx < x1; xx++) {
+                unsigned a = row[xx - x];
+                if (a)
+                    p[xx] = a > 250 ? c : mix(p[xx], c, (int)(a + (a >> 7)));
             }
         } else {
-            for (int col = 0; col < 8; col++)
-                if (bits & (0x80u >> col))
-                    fill(x + col * sc, y + r * sc, sc, sc, c);
+            /* other scales: bilinear from the nearest master size */
+            long fy = ((long)(2 * (yy - y) + 1) * mh * 128) / chh - 128;
+            int sy0 = (int)(fy >> 8), ay = (int)(fy & 255), sy1 = sy0 + 1;
+            sy0 = clampi(sy0, 0, mh - 1); sy1 = clampi(sy1, 0, mh - 1);
+            const unsigned char *r0 = g + (size_t)sy0 * mw, *r1 = g + (size_t)sy1 * mw;
+            for (int xx = x0; xx < x1; xx++) {
+                long fx = ((long)(2 * (xx - x) + 1) * mw * 128) / cw - 128;
+                int sx0 = (int)(fx >> 8), ax = (int)(fx & 255), sx1 = sx0 + 1;
+                sx0 = clampi(sx0, 0, mw - 1); sx1 = clampi(sx1, 0, mw - 1);
+                int top = r0[sx0] * (256 - ax) + r0[sx1] * ax, bot = r1[sx0] * (256 - ax) + r1[sx1] * ax;
+                unsigned a = (unsigned)((top * (256 - ay) + bot * ay) >> 16);
+                if (a)
+                    p[xx] = a > 250 ? c : mix(p[xx], c, (int)(a + (a >> 7)));
+            }
         }
     }
 }
+
+static void draw_char(int x, int y, unsigned char ch, uint32_t c, int sc) { draw_glyph(x, y, glyph_of(ch), c, sc); }
 
 #ifdef RGUI_TEST
 static void tc_text(int x, int y, const char *s, int sc)
@@ -330,8 +399,13 @@ static int text_sc(int x, int y, const char *s, uint32_t c, int sc)
 #endif
     if (y >= cly1 || y + 16 * sc <= cly0)
         return x + (int)strlen(s) * 8 * sc;
-    for (; *s; s++, x += 8 * sc)
-        draw_char(x, y, (unsigned char)*s, c, sc);
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        unsigned cp = utf8_next(&p);
+        if (x < clx1 && x + 8 * sc > clx0)
+            draw_glyph(x, y, glyph_of(cp), c, sc);
+        x += 8 * sc;
+    }
     return x;
 }
 static int text(int x, int y, const char *s, uint32_t c) { return text_sc(x, y, s, c, S); }
@@ -373,17 +447,24 @@ static int text_fit(int x, int y, int maxw, const char *s, uint32_t c)
 /* ------------------------------------------------------------------ hot regions (clickable) */
 enum { HOT_WINBODY, HOT_TITLE, HOT_CLOSE, HOT_MAX, HOT_TASKBTN, HOT_START, HOT_MENUITEM, HOT_ICON, HOT_APP };
 #define HF_NOHOVER 1
-struct hot { int x, y, w, h, id, arg, flags; };
+struct hot { int x, y, w, h, id, arg, flags; const char *tip; };
 #define MAXHOTS 2048
 static struct hot hots[MAXHOTS];
 static int nhots, hots_on = 1;
 static struct hot hov;   // hot region under the mouse (id -1 = none), used for hover highlights
 static int cur_app;      // app whose window is being drawn
+static void tip_hide(void);
+static void draw_tip(void);
+static void app_tile(int a, int *ic, uint32_t *c1, uint32_t *c2);
+static void draw_icon(int a, int x, int y, int sz);
+static int app_banner(int a, int cx, int cy, int cw, const char *title, const char *sub);
 
+static const char *next_tip;   /* tooltip text for the next hot region that is added (set by the button helpers) */
 static void add_hot(int x, int y, int w, int h, int id, int arg, int flags)
 {
     if (hots_on && nhots < MAXHOTS)
-        hots[nhots++] = (struct hot){x, y, w, h, id, arg, flags};
+        hots[nhots++] = (struct hot){x, y, w, h, id, arg, flags, next_tip};
+    next_tip = NULL;
 }
 static int hit(int x, int y, struct hot *out)
 {
@@ -405,8 +486,8 @@ static void ahot_nh(int x, int y, int w, int h, int sub) { add_hot(x, y, w, h, H
 
 static void abutton(int x, int y, int w, const char *label, int sub, int enabled)
 {
-    uint32_t bg = !enabled ? C_BTN_DIS : is_hover(x, y, w, BTNH) ? C_BTN_HOV : C_BTN;
-    fill(x, y, w, BTNH, bg);
+    int hv = enabled && is_hover(x, y, w, BTNH);
+    fill_round(x, y, w, BTNH, 3 * S, !enabled ? C_BTN_DIS : hv ? RGB(96, 106, 138) : RGB(70, 77, 100), !enabled ? C_BTN_DIS : hv ? C_BTN_HOV : C_BTN);
     int tw = (int)strlen(label) * CW;
 #ifdef RGUI_TEST
     if (tc_on && tw > w - 2 * S)
@@ -415,6 +496,74 @@ static void abutton(int x, int y, int w, const char *label, int sub, int enabled
     text(x + (w - tw) / 2, y + (BTNH - CH) / 2, label, enabled ? C_TEXT : C_DIM);
     if (enabled)
         ahot(x, y, w, BTNH, sub);
+}
+
+/* ------------------------------------------------------------------ icons and icon toolbars */
+/* Draws icon ic (a 64x64 alpha mask) into a size x size square, area-averaged so it stays smooth at any size. */
+static void icon_blit(int x, int y, int size, int ic, uint32_t col)
+{
+    if (ic < 0 || ic >= IC_COUNT || size < 4)
+        return;
+    if (x >= clx1 || y >= cly1 || x + size <= clx0 || y + size <= cly0)
+        return;
+    const unsigned char *m = icon_data[ic];
+    int x0 = imax(x, clx0), x1 = imin(x + size, clx1), y0 = imax(y, cly0), y1 = imin(y + size, cly1);
+    for (int yy = y0; yy < y1; yy++) {
+        int sy0 = (yy - y) * 64 / size, sy1 = imax(sy0 + 1, (yy - y + 1) * 64 / size);
+        uint32_t *p = gx + (size_t)yy * W;
+        for (int xx = x0; xx < x1; xx++) {
+            int sx0 = (xx - x) * 64 / size, sx1 = imax(sx0 + 1, (xx - x + 1) * 64 / size);
+            unsigned sum = 0;
+            for (int sy = sy0; sy < sy1; sy++)
+                for (int sx = sx0; sx < sx1; sx++)
+                    sum += m[sy * 64 + sx];
+            unsigned a = sum / (unsigned)((sx1 - sx0) * (sy1 - sy0));
+            if (a)
+                p[xx] = a > 250 ? col : mix(p[xx], col, (int)(a + (a >> 7)));
+        }
+    }
+}
+
+/* a small square button with an icon; hovering it for a moment shows `tip`. on = drawn as switched on. */
+static void ibutton(int x, int y, int ic, const char *tip, int sub, int enabled, int on)
+{
+    int w = BTNH;
+    int hv = enabled && is_hover(x, y, w, BTNH);
+    uint32_t top = !enabled ? C_BTN_DIS : on ? C_BTN_HI : hv ? RGB(96, 106, 138) : RGB(70, 77, 100);
+    uint32_t bot = !enabled ? C_BTN_DIS : on ? C_TITLE_ON : hv ? C_BTN_HOV : C_BTN;
+    fill_round(x, y, w, BTNH, 3 * S, top, bot);
+    int isz = BTNH - 8 * S;
+    icon_blit(x + (w - isz) / 2, y + (BTNH - isz) / 2, isz, ic, enabled ? C_TEXT : RGB(100, 106, 126));
+    if (enabled) {
+        next_tip = tip;
+        ahot(x, y, w, BTNH, sub);
+    }
+}
+
+static int tbx, tby;   /* the toolbar being laid out: the next icon goes here */
+static void tb_begin(int x, int y) { tbx = x; tby = y; }
+static void tb_icon(int ic, const char *tip, int sub, int enabled, int on)
+{
+    ibutton(tbx, tby, ic, tip, sub, enabled, on);
+    tbx += BTNH + 3 * S;
+}
+static void tb_sep(void)
+{
+    fill(tbx + 2 * S, tby + 3 * S, S, BTNH - 6 * S, RGB(64, 72, 100));
+    tbx += 7 * S;
+}
+
+static void fill_vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bot)
+{
+    for (int i = 0; i < h; i++)
+        fill(x, y + i, w, 1, lerp(top, bot, i, h > 1 ? h - 1 : 1));
+}
+
+/* the strip of buttons at the top of an app window */
+static void toolbar_bg(int x, int y, int w, int h)
+{
+    fill_vgrad(x, y, w, h - S, RGB(54, 60, 80), RGB(40, 44, 60));
+    fill(x, y + h - S, w, S, RGB(26, 29, 40));
 }
 
 /* ------------------------------------------------------------------ keyboard */
@@ -1129,22 +1278,24 @@ static void files_draw(int cx, int cy, int cw, int ch, int focused)
     int rowbh = BTNH + 4 * S;
     int sel_ok = nfiles > 0 && strcmp(flist[fsel].name, "..") != 0;
     int can_del = sel_ok && fsel < nfiles && files_here_modifiable();
-    fill(cx, cy, cw, 2 * rowbh, C_BODY);
-    int bw = 10 * CW + 2 * S, step = bw + 4 * S, bx = cx + 4 * S, y1 = cy + 2 * S, y2 = cy + rowbh + 2 * S;
-    abutton(bx, y1, bw, "Up", FS_UP, strcmp(fcwd, "/") != 0);
-    abutton(bx + step, y1, bw, "Home", FS_HOME, 1);
-    abutton(bx + 2 * step, y1, bw, "Root /", FS_ROOT, 1);
-    abutton(bx + 3 * step, y1, bw, fhidden ? "Hidden:on" : "Hidden:off", FS_HIDDEN, 1);
-    abutton(bx + 4 * step, y1, bw, "Refresh", FS_REFRESH, 1);
-    abutton(bx, y2, bw, "Open", FS_OPEN, nfiles > 0);
-    abutton(bx + step, y2, bw, "New file", FS_NEW, 1);
-    abutton(bx + 2 * step, y2, bw, "New .py", FS_NEWPY, 1);
-    abutton(bx + 3 * step, y2, bw, "Folder+", FS_NEWDIR, 1);
-    abutton(bx + 4 * step, y2, bw, fdel_armed == fsel && can_del ? "Sure?" : "Delete", FS_DEL, can_del);
-    abutton(bx + 5 * step, y2, bw, "Rename", FS_RENAME, can_del);
+    toolbar_bg(cx, cy, cw, rowbh);
+    tb_begin(cx + 4 * S, cy + 2 * S);
+    tb_icon(IC_UP, "Go up one folder (Backspace)", FS_UP, strcmp(fcwd, "/") != 0, 0);
+    tb_icon(IC_HOME, "Go to your home folder", FS_HOME, 1, 0);
+    tb_icon(IC_DISK, "Go to the top of the disk (the / folder)", FS_ROOT, 1, 0);
+    tb_icon(fhidden ? IC_EYE : IC_EYE_OFF, fhidden ? "Hidden files are shown. Click to hide them" : "Show hidden files", FS_HIDDEN, 1, fhidden);
+    tb_icon(IC_RELOAD, "Refresh the list (F5)", FS_REFRESH, 1, 0);
+    tb_sep();
+    tb_icon(IC_FILE_NEW, "New file", FS_NEW, 1, 0);
+    tb_icon(IC_FILE_PY, "New Python program", FS_NEWPY, 1, 0);
+    tb_icon(IC_FOLDER_NEW, "New folder", FS_NEWDIR, 1, 0);
+    tb_sep();
+    tb_icon(IC_OPEN, "Open the selected file or folder (Enter)", FS_OPEN, nfiles > 0, 0);
+    tb_icon(IC_RENAME, "Rename the selected item (F2)", FS_RENAME, can_del, 0);
+    tb_icon(IC_TRASH, fdel_armed == fsel && can_del ? "Click again to really delete it" : "Delete the selected item (only in your home folder)", FS_DEL, can_del, fdel_armed == fsel && can_del);
 
     /* path bar */
-    int py0 = cy + 2 * rowbh, pbh = CH + 4 * S;
+    int py0 = cy + rowbh, pbh = CH + 4 * S;
     fill(cx, py0, cw, pbh, RGB(20, 23, 32));
     int ro = !files_here_modifiable();
     const char *tag = ro ? " [read-only]" : " [yours]";
@@ -1153,7 +1304,7 @@ static void files_draw(int cx, int cy, int cw, int ch, int focused)
     text(cx + 4 * S, py0 + 2 * S, pl > maxc ? fcwd + pl - maxc : fcwd, C_TEXT);
     text(cx + cw - ((int)strlen(tag) + 1) * CW, py0 + 2 * S, tag, ro ? C_WARN : C_GOOD);
 
-    int ay = py0 + pbh, rowh = CH + 2 * S, ah = ch - 2 * rowbh - pbh - (CH + 4 * S);
+    int ay = py0 + pbh, rowh = CH + 2 * S, ah = ch - rowbh - pbh - (CH + 4 * S);
     int rows = imax(1, ah / rowh);
     frows = rows;
     fill(cx, ay, cw, ah, C_TEXT_BG);
@@ -1214,17 +1365,40 @@ static int n_kb, n_mouse, n_touch;
 
 static void info_tick(long now) { (void)now; damage_content(APP_INFO); }
 
+/* a colored header strip at the top of an app: the app's tile, a big title and one line under it. Returns its height. */
+static int app_banner(int a, int cx, int cy, int cw, const char *title, const char *sub)
+{
+    int ic;
+    uint32_t c1, c2;
+    app_tile(a, &ic, &c1, &c2);
+    int h = 3 * CH + 12 * S;
+    fill_vgrad(cx, cy, cw, h, lerp(c2, RGB(30, 34, 48), 150, 255), RGB(30, 33, 46));
+    {   /* a faint large copy of the symbol on the right, kept inside the strip */
+        int sx0 = clx0, sy0 = cly0, sx1 = clx1, sy1 = cly1;
+        clx0 = imax(clx0, cx); cly0 = imax(cly0, cy); clx1 = imin(clx1, cx + cw); cly1 = imin(cly1, cy + h);
+        int big = h * 2;
+        icon_blit(cx + cw - big + big / 5, cy - h / 2, big, ic, lerp(c1, RGB(30, 33, 46), 200, 255));
+        clx0 = sx0; cly0 = sy0; clx1 = sx1; cly1 = sy1;
+    }
+    int tsz = h - 12 * S;
+    draw_icon(a, cx + 10 * S, cy + 6 * S, tsz);
+    int tx = cx + 10 * S + tsz + 10 * S;
+    text_sc(tx, cy + 6 * S, title, RGB(255, 255, 255), 2 * S);
+    text(tx, cy + 6 * S + 2 * CH + 2 * S, sub, RGB(200, 208, 228));
+    fill(cx, cy + h, cw, S, RGB(20, 22, 32));
+    return h + S;
+}
+
 static void info_draw(int cx, int cy, int cw, int ch, int focused)
 {
-    (void)cw; (void)ch; (void)focused;
+    (void)ch; (void)focused;
     char line[200];
     struct utsname u;
     struct sysinfo si;
     struct statvfs sv;
     int y = cy + 8 * S, lh = CH + 2 * S, x = cx + 10 * S;
     int lab = 11 * CW;
-    text(x, y, "rybikOS 3.0", C_GOOD);
-    y += lh + 4 * S;
+    y = cy + app_banner(APP_INFO, cx, cy, cw, "System", "About this computer") + 8 * S;
     if (uname(&u) == 0) {
         text(x, y, "Kernel", C_DIM);
         snprintf(line, sizeof line, "Linux %s (%s)", u.release, u.machine);
@@ -1279,9 +1453,9 @@ static void info_draw(int cx, int cy, int cw, int ch, int focused)
 
 static void about_draw(int cx, int cy, int cw, int ch, int focused)
 {
-    (void)cw; (void)ch; (void)focused;
+    (void)ch; (void)focused;
     static const char *lines[] = {
-        "rybikOS 3.0",
+        "",
         "",
         "Linux kernel with an init system, menu, shell, desktop,",
         "Wi-Fi, browser, Paint, Python and games written from scratch.",
@@ -1299,9 +1473,9 @@ static void about_draw(int cx, int cy, int cw, int ch, int focused)
         "Touchpad: tap to click, two fingers scroll, two-finger",
         "tap = right click (Minesweeper flags).",
     };
-    int y = cy + 8 * S;
-    for (unsigned i = 0; i < sizeof lines / sizeof lines[0]; i++, y += CH + S)
-        text(cx + 10 * S, y, lines[i], i == 0 ? C_GOOD : (i == 5 ? C_DIM : C_TEXT));
+    int y = cy + app_banner(APP_ABOUT, cx, cy, cw, "rybikOS 3.0", "an operating system written from scratch") + 8 * S;
+    for (unsigned i = 2; i < sizeof lines / sizeof lines[0]; i++, y += CH + S)
+        text(cx + 10 * S, y, lines[i], i == 5 ? C_DIM : C_TEXT);
 }
 
 static void apps_init(void)
@@ -1653,9 +1827,10 @@ static void on_key(int code, int value)
 
 static void on_button(int btn, int pressed)
 {
-    if (pressed)
+    if (pressed) {
+        tip_hide();
         on_press(cur_x, cur_y, btn);
-    else if (btn == 1)
+    } else if (btn == 1)
         on_release();
 }
 
@@ -1809,6 +1984,8 @@ static void set_fingers(struct dev *d, int code, int value)
 static void handle_event(struct dev *d, const struct input_event *e) __attribute__((unused));
 static void handle_event(struct dev *d, const struct input_event *e)
 {
+    if (e->type == EV_KEY && e->value == 1)
+        tip_hide();
     if (e->type == EV_KEY) {
         if (e->code == BTN_LEFT) {
             if (d->buttonpad && d->touch) {
@@ -1869,106 +2046,47 @@ static void handle_event(struct dev *d, const struct input_event *e)
 
 /* ------------------------------------------------------------------ scene rendering */
 /* desktop icons */
+/* the colored tile of an app (desktop, title bar, start menu): gradient, glossy top, a vector symbol */
+static void app_tile(int a, int *ic, uint32_t *c1, uint32_t *c2)
+{
+    switch (a) {
+    case APP_NOTES:    *ic = IC_FILE;       *c1 = RGB(250, 205, 90);  *c2 = RGB(214, 150, 40); break;
+    case APP_CODE:     *ic = IC_TERMINAL;   *c1 = RGB(80, 150, 230);  *c2 = RGB(40, 90, 180); break;
+    case APP_FILES:    *ic = IC_FOLDER;     *c1 = RGB(240, 180, 70);  *c2 = RGB(200, 120, 30); break;
+    case APP_NET:      *ic = IC_WIFI;       *c1 = RGB(70, 200, 190);  *c2 = RGB(30, 120, 130); break;
+    case APP_BROWSER:  *ic = IC_GLOBE;      *c1 = RGB(100, 170, 250); *c2 = RGB(40, 90, 190); break;
+    case APP_PAINT:    *ic = IC_PALETTE;    *c1 = RGB(240, 110, 150); *c2 = RGB(190, 60, 110); break;
+    case APP_CALC:     *ic = IC_CALCULATOR; *c1 = RGB(150, 160, 190); *c2 = RGB(80, 90, 120); break;
+    case APP_MINES:    *ic = IC_MINE;       *c1 = RGB(140, 150, 170); *c2 = RGB(70, 76, 96); break;
+    case APP_SNAKE:    *ic = IC_SNAKE;      *c1 = RGB(110, 210, 120); *c2 = RGB(40, 140, 70); break;
+    case APP_CLOCK:    *ic = IC_CLOCK;      *c1 = RGB(250, 190, 90);  *c2 = RGB(210, 120, 40); break;
+    case APP_SETTINGS: *ic = IC_GEAR;       *c1 = RGB(150, 160, 180); *c2 = RGB(80, 90, 112); break;
+    case APP_INFO:     *ic = IC_INFO;       *c1 = RGB(120, 170, 240); *c2 = RGB(60, 100, 190); break;
+    case APP_ABOUT:    *ic = IC_STAR;       *c1 = RGB(150, 120, 230); *c2 = RGB(90, 60, 170); break;
+    default:           *ic = IC_GRID;       *c1 = RGB(150, 160, 190); *c2 = RGB(80, 90, 120); break;
+    }
+}
+
 static void draw_icon(int a, int x, int y, int sz)
 {
-    static const uint32_t col[NAPPS][2] = {
-        {RGB(250, 205, 90), RGB(214, 150, 40)},    // notes
-        {RGB(80, 150, 230), RGB(40, 90, 180)},     // code
-        {RGB(240, 180, 70), RGB(200, 120, 30)},    // files
-        {RGB(70, 200, 190), RGB(30, 120, 130)},    // network
-        {RGB(100, 170, 250), RGB(40, 90, 190)},    // browser
-        {RGB(240, 110, 150), RGB(190, 60, 110)},   // paint
-        {RGB(150, 160, 190), RGB(80, 90, 120)},    // calc
-        {RGB(140, 150, 170), RGB(70, 76, 96)},     // mines
-        {RGB(110, 210, 120), RGB(40, 140, 70)},    // snake
-        {RGB(250, 190, 90), RGB(210, 120, 40)},    // clock
-        {RGB(150, 160, 180), RGB(80, 90, 112)},    // settings
-        {RGB(120, 170, 240), RGB(60, 100, 190)},   // info
-        {RGB(150, 120, 230), RGB(90, 60, 170)},    // about
-    };
-    fill_round(x, y, sz, sz, 6 * S, col[a][0], col[a][1]);
-    int u = sz / 12;   // grid unit
-    int cx = x + sz / 2, cy = y + sz / 2;
-    uint32_t w = RGB(250, 250, 255), k = RGB(30, 34, 46);
-    switch (a) {
-    case APP_NOTES:
-        fill(x + 3 * u, y + 2 * u, 6 * u, 8 * u, w);
-        for (int i = 0; i < 4; i++)
-            fill(x + 4 * u, y + 3 * u + i * 2 * u, 4 * u, u, RGB(150, 150, 160));
-        break;
-    case APP_CODE:
-        text_sc(x + (sz - 32 * S) / 2, y + (sz - 32 * S) / 2, "{}", w, 2 * S);
-        break;
-    case APP_FILES:
-        fill(x + 2 * u, y + 3 * u, 4 * u, 2 * u, w);
-        fill(x + 2 * u, y + 4 * u, 8 * u, 6 * u, w);
-        fill(x + 2 * u, y + 5 * u, 8 * u, u, RGB(225, 225, 235));
-        break;
-    case APP_NET:
-        for (int i = 0; i < 3; i++) {   // Wi-Fi: three arcs (drawn as bars of a circle outline) and a dot
-            int r = (3 + i * 2) * u;
-            for (int dx = -r; dx <= r; dx++) {
-                int dy = (int)(sqrt((double)(r * r - dx * dx)) + 0.5);
-                if (dy * 10 >= r * 5)   /* upper part only */
-                    fill(cx + dx, cy + 3 * u - dy, 1, imax(1, S + S / 2), w);
-            }
+    int ic;
+    uint32_t c1, c2;
+    app_tile(a, &ic, &c1, &c2);
+    int r = imax(3, sz / 5);
+    fill_round(x, y, sz, sz, r, c1, c2);
+    /* soft highlight on the upper half */
+    for (int i = 0; i < sz / 2; i++) {
+        int al = 56 * (sz / 2 - i) / (sz / 2);
+        int inset = i < r ? r - isqrt_i(imax(0, r * r - (r - i) * (r - i))) : 0;
+        for (int xx = x + inset; xx < x + sz - inset; xx++) {
+            if (xx < clx0 || xx >= clx1 || y + i < cly0 || y + i >= cly1) continue;
+            uint32_t *d = gx + (size_t)(y + i) * W + xx;
+            *d = mix(*d, RGB(255, 255, 255), al);
         }
-        fill_circle(cx, cy + 3 * u, u, w);
-        break;
-    case APP_BROWSER:
-        fill_circle(cx, cy, 5 * u, w);
-        for (int dy = -4; dy <= 4; dy += 4)
-            fill(cx - 5 * u + (dy ? u : 0), cy + dy * u / 2 * 1, 10 * u - (dy ? 2 * u : 0), imax(1, u / 3), col[a][1]);
-        fill(cx - u / 3, cy - 5 * u, imax(1, u / 3), 10 * u, col[a][1]);
-        break;
-    case APP_PAINT:
-        fill(x + 2 * u, y + 3 * u, 8 * u, 6 * u, w);
-        fill(x + 3 * u, y + 4 * u, 2 * u, 2 * u, RGB(230, 60, 60));
-        fill(x + 6 * u, y + 5 * u, 2 * u, 2 * u, RGB(50, 110, 230));
-        fill(x + 4 * u, y + 7 * u, 2 * u, u, RGB(60, 180, 90));
-        fill(x + 8 * u, y + u, u, 5 * u, RGB(250, 215, 90));   /* brush */
-        fill(x + 8 * u, y + 6 * u, u, u, k);
-        break;
-    case APP_CLOCK:
-        fill_circle(cx, cy, 5 * u, w);
-        fill_circle(cx, cy, 4 * u, RGB(40, 44, 60));
-        fill(cx - u / 2, cy - 3 * u, imax(2, u), 3 * u + imax(2, u) / 2, w);      /* minute hand */
-        fill(cx, cy, 2 * u, imax(2, u), w);                                      /* hour hand */
-        break;
-    case APP_SETTINGS:
-        fill_circle(cx, cy, 4 * u, w);
-        for (int i = 0; i < 8; i++) {
-            double an = i * 0.785398;
-            fill(cx + (int)(5 * u * cos(an)) - u / 2, cy + (int)(5 * u * sin(an)) - u / 2, imax(2, u), imax(2, u), w);
-        }
-        fill_circle(cx, cy, 2 * u, col[a][1]);
-        break;
-    case APP_CALC:
-        fill(x + 3 * u, y + 2 * u, 6 * u, 2 * u, RGB(190, 230, 190));
-        for (int r = 0; r < 2; r++)
-            for (int c = 0; c < 3; c++)
-                fill(x + 3 * u + c * 2 * u + (c ? 0 : 0), y + 5 * u + r * 3 * u / 2 * 2, u + u / 2, u + u / 2, w);
-        break;
-    case APP_MINES:
-        fill_circle(cx, cy, 3 * u, k);
-        fill(cx - 5 * u, cy - u / 2, 10 * u, u, k);
-        fill(cx - u / 2, cy - 5 * u, u, 10 * u, k);
-        fill(cx - u * 2, cy - u * 2, u, u, w);
-        break;
-    case APP_SNAKE:
-        for (int i = 0; i < 5; i++)
-            fill(x + (2 + i * 2) * u - (i > 0 ? 0 : 0), y + (i % 2 ? 4 : 6) * u, 2 * u, 2 * u, w);
-        fill(x + 9 * u, y + 2 * u, 2 * u, 2 * u, RGB(240, 80, 80));
-        break;
-    case APP_INFO:
-        fill_circle(cx, cy, 5 * u, w);
-        text_sc(cx - 4 * S, cy - 8 * S, "i", col[a][1], S);
-        break;
-    case APP_ABOUT:
-        fill_circle(cx, cy, 5 * u, w);
-        text_sc(cx - 4 * S, cy - 8 * S, "R", col[a][1], S);
-        break;
     }
+    int isz = sz * 3 / 5;
+    icon_blit(x + (sz - isz) / 2 + imax(0, sz / 48), y + (sz - isz) / 2 + imax(1, sz / 32), isz, ic, RGB(20, 24, 40));   /* soft shadow */
+    icon_blit(x + (sz - isz) / 2, y + (sz - isz) / 2, isz, ic, RGB(252, 252, 255));
 }
 
 static const int icon_apps[] = {APP_NOTES, APP_CODE, APP_FILES, APP_NET, APP_BROWSER, APP_PAINT, APP_CALC, APP_MINES, APP_SNAKE, APP_CLOCK, APP_SETTINGS, APP_INFO};
@@ -2009,8 +2127,13 @@ static void draw_window(int a, int active, int noshadow)
         }
     }
     fill(w->x, w->y, w->w, w->h, C_WIN_BORDER);
-    fill(w->x + BD, w->y + BD, w->w - 2 * BD, TH, active ? C_TITLE_ON : C_TITLE_OFF);
-    text_fit(w->x + BD + 6 * S, w->y + BD + (TH - CH) / 2, w->w - 2 * BD - 2 * TH - 8 * S, w->title, C_TEXT);
+    fill_vgrad(w->x + BD, w->y + BD, w->w - 2 * BD, TH, active ? lerp(C_TITLE_ON, RGB(255, 255, 255), 28, 255) : RGB(64, 69, 90),
+               active ? lerp(C_TITLE_ON, RGB(0, 0, 0), 40, 255) : C_TITLE_OFF);
+    {
+        int tsz = TH - 6 * S;
+        draw_icon(a, w->x + BD + 4 * S, w->y + BD + 3 * S, tsz);
+        text_fit(w->x + BD + 4 * S + tsz + 6 * S, w->y + BD + (TH - CH) / 2, w->w - 2 * BD - 2 * TH - tsz - 14 * S, w->title, C_TEXT);
+    }
     int cbx = w->x + w->w - BD - TH, mbx = cbx - TH;
     int hc = is_hover(cbx, w->y + BD, TH, TH), hm = is_hover(mbx, w->y + BD, TH, TH);
     fill(cbx, w->y + BD, TH, TH, active ? (hc ? C_CLOSE_HOV : C_CLOSE) : (hc ? C_CLOSE : C_TITLE_OFF));
@@ -2024,11 +2147,13 @@ static void draw_window(int a, int active, int noshadow)
     }
     int cx, cy, cw, ch;
     content_rect(a, &cx, &cy, &cw, &ch);
-    fill(cx, cy, cw, ch, C_BODY);
+    fill_vgrad(cx, cy, cw, ch, RGB(38, 42, 58), RGB(29, 32, 43));
 
     add_hot(w->x, w->y, w->w, w->h, HOT_WINBODY, a, 0);
     add_hot(w->x + BD, w->y + BD, w->w - 2 * BD - 2 * TH, TH, HOT_TITLE, a, HF_NOHOVER);
+    next_tip = w->max ? "Restore the window size" : "Make the window fill the screen";
     add_hot(mbx, w->y + BD, TH, TH, HOT_MAX, a, 0);
+    next_tip = "Close this window";
     add_hot(cbx, w->y + BD, TH, TH, HOT_CLOSE, a, 0);
 
     set_clip(cx, cy, cw, ch);
@@ -2115,6 +2240,7 @@ static void draw_taskbar(void)
     int sw = 10 * CW;
     fill(x, by, sw, bh, menu_open ? mix(C_BTN_HI, RGB(255, 255, 255), 44) : is_hover(x, by, sw, bh) ? mix(C_BTN_HI, RGB(255, 255, 255), 24) : C_BTN_HI);
     text(x + (sw - 7 * CW) / 2, by + (bh - CH) / 2, "rybikOS", C_TEXT);
+    next_tip = "Start menu: apps, restart, power off";
     add_hot(x, by, sw, bh, HOT_START, 0, 0);
     x += sw + 8 * S;
     int act = top_win();
@@ -2142,6 +2268,7 @@ static void draw_taskbar(void)
         if (a == act)
             fill(x, by + bh - 2 * S, bw, 2 * S, C_TITLE_ON);
         text_fit(x + CW, by + (bh - CH) / 2, bw - 2 * CW, apps[a].name, C_TEXT);
+        next_tip = "Switch to this window";
         add_hot(x, by, bw, bh, HOT_TASKBTN, a, 0);
         x += bw + 4 * S;
     }
@@ -2174,6 +2301,52 @@ static void draw_menu(void)
     clip_reset();
 }
 
+/* ------------------------------------------------------------------ wallpaper */
+/* A smooth picture made once per screen size / theme: the theme gradient, a few soft glows and a light sweep, with a little
+   noise so the gradient has no visible bands. Windows are drawn over a copy of it. */
+static uint32_t *wall;
+static uint32_t wall_key[4];
+
+static void wallpaper_ready(void)
+{
+    uint32_t key[4] = {C_BG_TOP, C_BG_BOT, C_BTN_HI, (uint32_t)W << 16 | (uint32_t)H};
+    if (wall && !memcmp(key, wall_key, sizeof key))
+        return;
+    free(wall);
+    wall = malloc((size_t)W * H * sizeof(uint32_t));
+    if (!wall) {
+        wall = calloc((size_t)W * H, sizeof(uint32_t));
+        if (!wall) return;
+    }
+    memcpy(wall_key, key, sizeof key);
+    static const struct { int x, y, r, a; } glow[] = {{82, 20, 60, 120}, {10, 95, 50, 90}, {50, 55, 34, 46}};
+    uint32_t seed = 12345;
+    for (int y = 0; y < H; y++) {
+        uint32_t base = lerp(C_BG_TOP, C_BG_BOT, y, H);
+        for (int x = 0; x < W; x++) {
+            int add = 0;
+            for (int g = 0; g < 3; g++) {
+                long dx = (long)x * 100 / W - glow[g].x, dy = (long)y * 100 / H - glow[g].y;
+                /* the glows are ellipses that follow the screen shape */
+                long d2 = (dx * dx + dy * dy) * 1000 / ((long)glow[g].r * glow[g].r);
+                if (d2 < 1000) {
+                    long f = 1000 - d2;
+                    add += (int)(f * f / 1000 * glow[g].a / 1000);
+                }
+            }
+            /* a diagonal light sweep */
+            long band = ((long)x * 100 / W + (long)y * 100 / H) - 105;
+            if (band > -30 && band < 30)
+                add += (int)((30 - labs(band)) * 30 / 30 / 4);
+            seed = seed * 1664525u + 1013904223u;
+            int noise = (int)(seed >> 29) - 3;   /* -3..4 */
+            uint32_t c = mix(base, lerp(C_BTN_HI, RGB(150, 190, 255), 90, 255), imin(256, add));
+            int r = clampi((int)(c >> 16 & 255) + noise / 2, 0, 255), gg = clampi((int)(c >> 8 & 255) + noise / 2, 0, 255), b = clampi((int)(c & 255) + noise / 2, 0, 255);
+            wall[(size_t)y * W + x] = RGB(r, gg, b);
+        }
+    }
+}
+
 static void render_region(int x0, int y0, int x1, int y1)
 {
     ra_x0 = x0; ra_y0 = y0; ra_x1 = x1; ra_y1 = y1;
@@ -2181,10 +2354,9 @@ static void render_region(int x0, int y0, int x1, int y1)
     hots_on = 1;
     gx = scene;
     clip_reset();
+    wallpaper_ready();
     for (int y = y0; y < y1; y++)
-        fill(0, y, W, 1, lerp(C_BG_TOP, C_BG_BOT, y, H));
-    int sc = 6 * S;
-    text_sc(W - 7 * 8 * sc - 24 * S, H - TB - 16 * sc - 16 * S, "rybikOS", C_LOGO, sc);
+        memcpy(scene + (size_t)y * W + x0, wall + (size_t)y * W + x0, (size_t)(x1 - x0) * sizeof(uint32_t));
     draw_icons();
     int act = top_win();
     for (int i = 0; i < nz; i++) {
@@ -2201,6 +2373,7 @@ static void render_region(int x0, int y0, int x1, int y1)
         clip_reset();
         shade(0, 0, W, H, 256 - intro_alpha);
     }
+    draw_tip();
 }
 
 /* ------------------------------------------------------------------ mouse cursor */
@@ -2321,6 +2494,47 @@ static long verify_fail;
 static uint32_t *scene2;
 #endif
 
+/* ------------------------------------------------------------------ tooltips */
+/* Hover a button for a moment and a small label says what it does. The text is copied; it is drawn last, above everything. */
+#define TIP_DELAY_MS 450
+static const char *hov_tip;
+static long hov_t0;
+static int tip_on, tip_x, tip_y, tip_w, tip_h;
+static char tip_text[160];
+
+static void tip_hide(void)
+{
+    if (tip_on) {
+        tip_on = 0;
+        damage(tip_x, tip_y, tip_w + 4 * S, tip_h + 4 * S);
+    }
+}
+
+static void tip_show(void)
+{
+    snprintf(tip_text, sizeof tip_text, "%s", hov_tip);
+    int n = (int)strlen(tip_text);
+    tip_w = n * CW + 12 * S;
+    tip_h = CH + 8 * S;
+    tip_x = clampi(cur_x + 10 * S, 2, imax(2, W - tip_w - 2));
+    tip_y = cur_y + 22 * S;
+    if (tip_y + tip_h > H - 2)
+        tip_y = cur_y - tip_h - 4 * S;
+    tip_on = 1;
+    damage(tip_x, tip_y, tip_w + 4 * S, tip_h + 4 * S);
+}
+
+static void draw_tip(void)
+{
+    if (!tip_on)
+        return;
+    clip_reset();
+    fill_round(tip_x + 2 * S, tip_y + 2 * S, tip_w, tip_h, 4 * S, RGB(8, 10, 16), RGB(8, 10, 16));
+    shade(tip_x + 2 * S, tip_y + 2 * S, tip_w, tip_h, 90);
+    fill_round(tip_x, tip_y, tip_w, tip_h, 4 * S, RGB(255, 246, 204), RGB(240, 226, 170));
+    text(tip_x + 6 * S, tip_y + 4 * S, tip_text, RGB(40, 36, 20));
+}
+
 static void update_hover(void)
 {
     struct hot h;
@@ -2330,8 +2544,13 @@ static void update_hover(void)
     } else if (!hit(cur_x, cur_y, &h) || (h.flags & HF_NOHOVER) || h.id == HOT_WINBODY || h.id == HOT_TITLE) {
         h = none;
     }
-    if (h.id == hov.id && h.x == hov.x && h.y == hov.y && h.w == hov.w && h.h == hov.h)
+    if (h.id == hov.id && h.x == hov.x && h.y == hov.y && h.w == hov.w && h.h == hov.h) {
+        hov_tip = h.id >= 0 ? h.tip : NULL;
         return;
+    }
+    tip_hide();
+    hov_tip = h.id >= 0 ? h.tip : NULL;
+    hov_t0 = now_ms();
     if (hov.id >= 0)
         damage(hov.x, hov.y, hov.w, hov.h);
     if (h.id >= 0)
@@ -2509,6 +2728,8 @@ static void tick_all(long now)
         damage(x - 2 * S, y - 2 * S, w + 4 * S, h + 4 * S + 6 * S);
         anim_busy = menu_prog != target;
     }
+    if (hov_tip && hov_tip[0] && !tip_on && pointer_visible && now - hov_t0 >= TIP_DELAY_MS)
+        tip_show();
     if (now - last_blink_ms >= 530) {
         last_blink_ms = now;
         blink ^= 1;
@@ -2539,6 +2760,8 @@ static int next_wakeup(long now)
         long d = last_blink_ms + 530 - now;
         t = imin(t, (int)imax(1, (int)d));
     }
+    if (hov_tip && hov_tip[0] && !tip_on)
+        t = imin(t, (int)imax(1, (int)(hov_t0 + TIP_DELAY_MS - now)));
     for (int a = 0; a < NAPPS; a++)
         if (wins[a].open && apps[a].tick && apps[a].tickms) {
             long d = next_tick[a] - now;

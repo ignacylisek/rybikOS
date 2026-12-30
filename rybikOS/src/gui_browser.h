@@ -1615,15 +1615,15 @@ static void vid_draw(int i, int sx, int sy, int w, int h)
     fill(sx, by, w, BTNH, C_BODY);
     int playing = i == cur_vid && (v->state == VS_PLAYING || v->state == VS_LOADING);
     int gap = 4 * S, x = sx;
-    int pw_ = 7 * CW;
-    abutton(x, by, pw_, playing ? "Pause" : "Play", sub0, 1);
+    int pw_ = BTNH;
+    ibutton(x, by, playing ? IC_PAUSE : IC_PLAY, playing ? "Pause (Space)" : "Play (Space)", sub0, 1, 0);
     x += pw_ + gap;
     char tm[40], tmp1[20], tmp2[20];
     fmt_time(v->pos_ms, tmp1, sizeof tmp1);
     if (v->dur_ms > 0) { fmt_time(v->dur_ms, tmp2, sizeof tmp2); snprintf(tm, sizeof tm, "%s / %s", tmp1, tmp2); }
     else snprintf(tm, sizeof tm, "%s", tmp1);
     int tw = (int)strlen(tm) * CW;
-    int wide_w = v->audio ? 0 : 6 * CW, vol_w = 5 * CW;
+    int wide_w = v->audio ? 0 : BTNH, vol_w = BTNH;
     int right = tw + gap + (wide_w ? wide_w + gap : 0) + 2 * (vol_w + gap);
     int showbtns = sx + w - x - right >= 40 * S;
     if (!showbtns) right = tw + gap;
@@ -1650,12 +1650,12 @@ static void vid_draw(int i, int sx, int sy, int w, int h)
     text(x, by + (BTNH - CH) / 2, tm, C_DIM);
     x += tw + gap;
     if (showbtns) {
-        abutton(x, by, vol_w, "Vol-", sub0 + 2, v->vol > 0);
+        ibutton(x, by, IC_VOL_MINUS, "Quieter", sub0 + 2, v->vol > 0, 0);
         x += vol_w + gap;
-        abutton(x, by, vol_w, "Vol+", sub0 + 3, v->vol < 100);
+        ibutton(x, by, IC_VOL_PLUS, "Louder", sub0 + 3, v->vol < 100, 0);
         x += vol_w + gap;
         if (wide_w)
-            abutton(x, by, wide_w, v->wide ? "Small" : "Wide", sub0 + 4, 1);
+            ibutton(x, by, v->wide ? IC_SMALL : IC_WIDE, v->wide ? "Make the video smaller" : "Make the video as wide as the page", sub0 + 4, 1, 0);
     }
 }
 
@@ -1664,17 +1664,15 @@ static void br_draw(int cx, int cy, int cw, int ch, int focused)
     br_media_tick_update();   /* (re)start the timer when pictures are loading or a video wants to autoplay */
     bdraw_focused = focused;
     int tbh = BTNH + 4 * S, stath = CH + 4 * S;
-    fill(cx, cy, cw, tbh, C_BODY);
+    toolbar_bg(cx, cy, cw, tbh);
     int by = cy + 2 * S, x = cx + 4 * S, gapx = 4 * S;
-    int w_back = 6 * CW, w_fwd = 5 * CW, w_rel = 8 * CW, w_home = 6 * CW, w_go = 4 * CW;
-    abutton(x, by, w_back, "Back", BS_BACK, hpos > 0);
-    x += w_back + gapx;
-    abutton(x, by, w_fwd, "Fwd", BS_FWD, hpos + 1 < nhist);
-    x += w_fwd + gapx;
-    abutton(x, by, w_rel, bload_state ? "Stop" : "Reload", BS_RELOAD, 1);
-    x += w_rel + gapx;
-    abutton(x, by, w_home, "Home", BS_HOME, 1);
-    x += w_home + gapx;
+    int w_go = BTNH;
+    tb_begin(x, by);
+    tb_icon(IC_BACK, "Back to the previous page (Alt+Left)", BS_BACK, hpos > 0, 0);
+    tb_icon(IC_FORWARD, "Forward (Alt+Right)", BS_FWD, hpos + 1 < nhist, 0);
+    tb_icon(bload_state ? IC_STOP : IC_RELOAD, bload_state ? "Stop loading this page" : "Load this page again", BS_RELOAD, 1, 0);
+    tb_icon(IC_HOME, "Go to the start page", BS_HOME, 1, 0);
+    x = tbx + gapx;
     int ux = x, uw = cx + cw - 4 * S - w_go - gapx - ux;
     fill(ux, by, uw, BTNH, C_TEXT_BG);
     outline(ux, by, uw, BTNH, bfocus == 1 ? C_SEL : C_BTN, S);
@@ -1686,7 +1684,8 @@ static void br_draw(int cx, int cy, int cw, int ch, int focused)
             fill(tx, by + (BTNH - CH) / 2, 2 * S, CH, C_GOOD);
         ahot_nh(ux, by, uw, BTNH, BS_URL);
     }
-    abutton(ux + uw + gapx, by, w_go, "Go", BS_GO, 1);
+    tb_begin(ux + uw + gapx, by);
+    tb_icon(IC_GO, "Open the address you typed", BS_GO, 1, 0);
 
     int ay = cy + tbh, ah = ch - tbh - stath, cwid = cw - 12 * S;
     bview_h = ah;

@@ -120,9 +120,12 @@ ubuntu_fetch() {
   echo "==> Fetching Ubuntu's signed kernel $ver, shim and GRUB (about 150 MB)"
   rm -rf "$UB"
   mkdir -p "$UB/dl" "$UB/x" "$UB/efi"
-  ( cd "$UB/dl" && apt-get download shim-signed grub-efi-amd64-signed \
-      "linux-image-$ver" "linux-modules-$ver" "linux-modules-extra-$ver" ) \
+  # The first four are required. linux-modules-extra-* is a separate package on some Ubuntu releases and folded into
+  # linux-modules-* on newer ones, so it is optional here (whatever exists is used).
+  ( cd "$UB/dl" && apt-get download shim-signed grub-efi-amd64-signed "linux-image-$ver" "linux-modules-$ver" ) \
     || { echo "Download failed. Run: sudo apt-get update   (then ./build.sh again)"; rm -rf "$UB"; exit 1; }
+  ( cd "$UB/dl" && apt-get download "linux-modules-extra-$ver" ) >/dev/null 2>&1 \
+    || echo "    (no separate linux-modules-extra-$ver package on this Ubuntu: using the modules in linux-modules-$ver)"
   local deb
   for deb in "$UB"/dl/*.deb; do dpkg-deb -x "$deb" "$UB/x"; done
 

@@ -297,15 +297,16 @@ static void code_draw(int cx, int cy, int cw, int ch, int focused)
 {
     struct editor *e = &code_ed;
     int tbh = BTNH + 4 * S;
-    fill(cx, cy, cw, tbh, C_BODY);
-    int bw = 7 * CW, bx = cx + 4 * S, step = bw + 4 * S;
-    abutton(bx, cy + 2 * S, bw, "Run F5", CS_RUN, 1);
-    abutton(bx + step, cy + 2 * S, bw, "REPL", CS_REPL, 1);
-    abutton(bx + 2 * step, cy + 2 * S, bw, "Stop", CS_STOP, py_pid > 0);
-    abutton(bx + 3 * step, cy + 2 * S, bw, "Save", CS_SAVE, 1);
+    toolbar_bg(cx, cy, cw, tbh);
+    int bx = cx + 4 * S;
+    tb_begin(bx, cy + 2 * S);
+    tb_icon(IC_RUN, "Run this program (F5)", CS_RUN, 1, 0);
+    tb_icon(IC_TERMINAL, "Open the Python prompt (REPL)", CS_REPL, 1, 0);
+    tb_icon(IC_SQUARE, "Stop the running program (Ctrl+C)", CS_STOP, py_pid > 0, 0);
+    tb_icon(IC_SAVE, "Save (Ctrl+S)", CS_SAVE, 1, 0);
     char head[400];
     snprintf(head, sizeof head, "%.380s%s", base_name(e->path[0] ? e->path : "(no file)"), e->ro ? " (read-only)" : e->mod ? " *" : "");
-    text(bx + 4 * step + 2 * S, cy + (tbh - CH) / 2, head, e->mod ? C_WARN : C_DIM);
+    text(tbx + 4 * S, cy + (tbh - CH) / 2, head, e->mod ? C_WARN : C_DIM);
 
     int inh = CH + 6 * S, hdh = CH + 4 * S;
     int rest = ch - tbh;

@@ -169,11 +169,8 @@ static int settings_key(int code)
 static void settings_draw(int cx, int cy, int cw, int ch, int focused)
 {
     (void)ch; (void)focused;
-    int x = cx + 10 * S, y = cy + 8 * S;
-    text(x, y, "Settings", C_GOOD);
-    y += CH + 2 * S;
-    text(x, y, "Changes apply at once and are remembered.", C_DIM);
-    y += CH + 10 * S;
+    int x = cx + 10 * S, y = cy;
+    y += app_banner(APP_SETTINGS, cx, cy, cw, "Settings", "Changes apply at once and are remembered") + 10 * S;
     int rowh = BTNH + 6 * S, labw = 16 * CW, boxw = 18 * CW;
     int ax = x + labw;                       /* left arrow */
     int bx = ax + BTNH + 2 * S;              /* value box */
