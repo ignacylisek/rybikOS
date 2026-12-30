@@ -1,6 +1,6 @@
 # rybikOS
 
-A PC operating system in the Android style: the Linux kernel underneath, everything above it written from scratch.
+A PC operating system: the Linux kernel underneath, everything above it written from scratch.
 
 | Layer | What it is |
 |---|---|
